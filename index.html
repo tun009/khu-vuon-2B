@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vườn Hoa Lớp 2B - Hệ Thống Tự Quản v4.6</title>
+    
+    <!-- Thư viện cần thiết -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- Firebase Compat SDK -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap');
+        body { font-family: 'Quicksand', sans-serif; background-color: #f8fafc; margin: 0; padding: 0; }
+        .flower-bounce { animation: bounce 3s infinite ease-in-out; }
+        @keyframes bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
+        .item-selected { border-color: #10b981 !important; background-color: #f0fdf4 !important; transform: scale(1.02); box-shadow: 0 4px 12px rgba(16,185,129,0.1); }
+        .student-card { transition: all 0.3s ease; border-radius: 2rem; }
+        .student-card:hover { transform: translateY(-4px); box-shadow: 0 12px 20px -5px rgba(0,0,0,0.05); }
+        .scrollbar-hide::-webkit-scrollbar { display: none; }
+        @media print { .no-print { display: none !important; } .print-grid { display: grid !important; grid-template-columns: repeat(3, 1fr) !important; gap: 20px !important; } }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        // --- Kiểm tra môi trường & Cấu hình ---
+        let isCloudMode = false;
+        let firebaseApp, db, auth;
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'happy-garden-2b-local';
+
+        try {
+            if (typeof __firebase_config !== 'undefined') {
+                const firebaseConfig = JSON.parse(__firebase_config);
+                firebase.initializeApp(firebaseConfig);
+                db = firebase.firestore();
+                auth = firebase.auth();
+                isCloudMode = true;
+            }
+        } catch (e) {
+            console.log("Running in Local Mode (Storage in Browser)");
+        }
+
+        const STUDENT_NAMES = [
+            "An Bình", "Bảo Châu", "Cẩm Ly", "Duy Anh", "Đức Phúc", 
+            "Gia Huy", "Hương Giang", "Khánh An", "Linh Đan", "Minh Khôi",
+            "Ngọc Bích", "Phúc Lâm", "Quốc Anh", "Sơn Tùng", "Thanh Hằng",
+            "Tuấn Kiệt", "Uyên Linh", "Việt Hoàng", "Yến Nhi", "Bảo Nam",
+            "Hoàng Bách", "Kim Ngân", "Lan Anh", "Mạnh Hùng", "Như Ý",
+            "Phương Nam", "Quang Vinh", "Thùy Dương", "Tú Anh", "Xuân Trường"
+        ];
+
+        const STAGES = [
+            { min: 0, max: 25, icon: "🌱", label: "Mầm nhỏ" },
+            { min: 26, max: 80, icon: "🌿", label: "Cây xanh" },
+            { min: 81, max: 180, icon: "🌷", label: "Nở hoa" },
+            { min: 181, max: 350, icon: "🌻", label: "Rực rỡ" },
+            { min: 351, max: Infinity, icon: "🌳", label: "Cổ thụ" }
+        ];
+
+        const ITEMS = [
+            { id: 'water', icon: "💧", label: "Giọt Nước", pts: 5, color: "bg-blue-500", desc: "Tự giác trực nhật, xếp hàng..." },
+            { id: 'sun', icon: "☀️", label: "Tia Nắng", pts: 15, color: "bg-orange-500", desc: "Giúp bạn học, chia sẻ đồ dùng..." },
+            { id: 'bee', icon: "🐝", label: "Ong Vàng", pts: 35, color: "bg-yellow-600", desc: "Học tốt, phát biểu hăng hái..." },
+            { id: 'butterfly', icon: "🦋", label: "Bướm Xinh", pts: 75, color: "bg-pink-500", desc: "Hành động tử tế đặc biệt..." }
+        ];
+
+        const SOUNDS = {
+            click: "https://assets.mixkit.co/active_storage/sfx/2571/2571-preview.mp3",
+            success: "https://assets.mixkit.co/active_storage/sfx/2013/2013-preview.mp3",
+            levelup: "https://assets.mixkit.co/active_storage/sfx/1435/1435-preview.mp3"
+        };
+
+        function App() {
+            const [user, setUser] = useState(null);
+            const [students, setStudents] = useState([]);
+            const [loading, setLoading] = useState(true);
+            const [view, setView] = useState('garden');
+            const [activeStudentId, setActiveStudentId] = useState(null);
+            const [isSoundOn, setIsSoundOn] = useState(localStorage.getItem('garden_sound') !== 'false');
+            const [baseUrl, setBaseUrl] = useState(localStorage.getItem('garden_v4_url') || "");
+            const [searchQuery, setSearchQuery] = useState("");
+            const [selectedItem, setSelectedItem] = useState(null);
+            const [deedText, setDeedText] = useState("");
+            const [successMode, setSuccessMode] = useState(false);
+            const [toast, setToast] = useState("");
+
+            const audioRef = useRef({});
+
+            useEffect(() => {
+                audioRef.current = {
+                    click: new Audio(SOUNDS.click),
+                    success: new Audio(SOUNDS.success),
+                    levelup: new Audio(SOUNDS.levelup)
+                };
+                if (typeof lucide !== 'undefined') lucide.createIcons();
+            }, []);
+
+            useEffect(() => {
+                if (typeof lucide !== 'undefined') lucide.createIcons();
+            }, [view, students, successMode, loading]);
+
+            const playSound = (type) => {
+                if (isSoundOn && audioRef.current[type]) {
+                    audioRef.current[type].currentTime = 0;
+                    audioRef.current[type].play().catch(() => {});
+                }
+            };
+
+            // Authentication & Initialization
+            useEffect(() => {
+                if (!isCloudMode) {
+                    const localData = JSON.parse(localStorage.getItem('garden_local_data'));
+                    if (localData) {
+                        setStudents(localData);
+                    } else {
+                        const initData = STUDENT_NAMES.map((name, i) => ({
+                            id: (i + 1).toString(), name, points: 0, inventory: { water: 0, sun: 0, bee: 0, butterfly: 0 }, lastDeed: "", lastItem: ""
+                        }));
+                        setStudents(initData);
+                        localStorage.setItem('garden_local_data', JSON.stringify(initData));
+                    }
+                    setLoading(false);
+                } else {
+                    const initAuth = async () => {
+                        try {
+                            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                                await auth.signInWithCustomToken(__initial_auth_token);
+                            } else {
+                                await auth.signInAnonymously();
+                            }
+                        } catch (e) { console.error("Auth Error", e); }
+                    };
+                    initAuth();
+                    auth.onAuthStateChanged(u => { if (u) setUser(u); });
+                }
+
+                const params = new URLSearchParams(window.location.search);
+                const sId = params.get('studentId');
+                if (sId) { setActiveStudentId(sId); setView('self-service'); }
+            }, []);
+
+            // Firestore Sync
+            useEffect(() => {
+                if (!isCloudMode || !user) return;
+                const colRef = db.collection('artifacts').doc(appId).collection('public').doc('data').collection('students');
+                const unsubscribe = colRef.onSnapshot(snapshot => {
+                    if (snapshot.empty) {
+                        STUDENT_NAMES.forEach((name, index) => {
+                            colRef.doc((index + 1).toString()).set({
+                                name, points: 0, inventory: { water: 0, sun: 0, bee: 0, butterfly: 0 }, lastDeed: "", lastItem: ""
+                            });
+                        });
+                    } else {
+                        const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                        setStudents(data.sort((a, b) => parseInt(a.id) - parseInt(b.id)));
+                        setLoading(false);
+                    }
+                }, err => {
+                    console.error("Firestore Error:", err);
+                    setToast("Lỗi kết nối. Thử lại sau...");
+                });
+                return () => unsubscribe();
+            }, [user]);
+
+            const copyToClipboard = (text) => {
+                const el = document.createElement('textarea');
+                el.value = text;
+                document.body.appendChild(el);
+                el.select();
+                document.execCommand('copy');
+                document.body.removeChild(el);
+            };
+
+            const getStage = (p) => STAGES.find(s => p >= s.min && p <= s.max) || STAGES[0];
+
+            const handleGieoHat = async () => {
+                if (!selectedItem || !deedText.trim() || !activeStudentId) return;
+                const student = students.find(s => s.id === activeStudentId);
+                const newInv = { ...student.inventory };
+                newInv[selectedItem.id] = (newInv[selectedItem.id] || 0) + 1;
+                const newPoints = student.points + selectedItem.pts;
+
+                const oldStage = getStage(student.points);
+                const newStage = getStage(newPoints);
+                if (oldStage.label !== newStage.label) playSound('levelup');
+                else playSound('success');
+
+                const msg = `🌻 TIN VUI TỪ LỚP 2B 🌻\n\nChúc mừng bé ${student.name.toUpperCase()} vừa nhận được một ${selectedItem.icon} vì hành động: "${deedText.trim()}"\n\n🌿 Hiện tại cây hoa đã lớn thành: ${newStage.icon} ${newStage.label.toUpperCase()}\n💖 Ba mẹ hãy cùng khen ngợi con nhé!`;
+                copyToClipboard(msg);
+
+                const updatedStudent = { ...student, points: newPoints, inventory: newInv, lastDeed: deedText.trim(), lastItem: selectedItem.icon };
+
+                if (isCloudMode) {
+                    await db.collection('artifacts').doc(appId).collection('public').doc('data').collection('students').doc(activeStudentId).update({
+                        points: newPoints, inventory: newInv, lastDeed: deedText.trim(), lastItem: selectedItem.icon
+                    });
+                } else {
+                    const newStudents = students.map(s => s.id === activeStudentId ? updatedStudent : s);
+                    setStudents(newStudents);
+                    localStorage.setItem('garden_local_data', JSON.stringify(newStudents));
+                }
+
+                setSuccessMode(true);
+                setToast("✨ Đã lưu & Copy Zalo!");
+                setTimeout(() => {
+                    setSuccessMode(false);
+                    setDeedText("");
+                    setSelectedItem(null);
+                    setToast("");
+                    if (!window.location.search.includes('studentId')) setView('garden');
+                }, 4000);
+            };
+
+            if (loading) return <div className="h-screen flex flex-col items-center justify-center bg-emerald-50"><div className="text-6xl animate-bounce">🌱</div><p className="mt-4 font-bold text-emerald-600 uppercase tracking-widest text-sm">Đang vào vườn hoa 2B...</p></div>;
+
+            return (
+                <div className="min-h-screen bg-slate-50 text-slate-800">
+                    {view === 'garden' && (
+                        <div className="p-4 md:p-8 max-w-7xl mx-auto">
+                            <header className="flex flex-col md:flex-row justify-between items-center gap-6 mb-10 bg-white p-8 rounded-[40px] shadow-sm border border-emerald-100">
+                                <div className="flex items-center gap-4">
+                                    <div className="bg-emerald-600 p-3 rounded-2xl text-white shadow-lg"><i data-lucide="leaf"></i></div>
+                                    <div>
+                                        <h1 className="text-3xl font-bold text-slate-800">Vườn Hoa Lớp 2B</h1>
+                                        <div className="flex items-center gap-2 mt-1">
+                                            <span className={`w-2 h-2 rounded-full ${isCloudMode ? 'bg-emerald-500 animate-pulse' : 'bg-orange-400'}`}></span>
+                                            <p className="text-emerald-600 font-bold text-[10px] uppercase tracking-widest">{isCloudMode ? 'Đang trực tuyến' : 'Chế độ Ngoại tuyến (Máy tính)'}</p>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="flex gap-3">
+                                    <button onClick={() => { setIsSoundOn(!isSoundOn); localStorage.setItem('garden_sound', !isSoundOn); }} className={`p-4 rounded-[24px] shadow-sm transition-all ${isSoundOn ? 'bg-orange-50 text-orange-500' : 'bg-slate-100 text-slate-400'}`}>
+                                        <i data-lucide={isSoundOn ? "volume-2" : "volume-x"}></i>
+                                    </button>
+                                    <button onClick={() => setView('qr-manager')} className="p-4 bg-emerald-50 text-emerald-600 rounded-[24px] hover:bg-emerald-100 transition-all shadow-sm"><i data-lucide="qr-code"></i></button>
+                                    <button onClick={() => setView('settings')} className="p-4 bg-slate-50 text-slate-400 rounded-[24px] hover:bg-slate-100 transition-all shadow-sm"><i data-lucide="settings"></i></button>
+                                </div>
+                            </header>
+
+                            <div className="mb-10 flex justify-center"><div className="relative w-full max-w-md"><input type="text" placeholder="Tìm tên thiên thần nhỏ..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full px-8 py-4 bg-white border border-emerald-100 rounded-[30px] outline-none shadow-sm focus:ring-4 focus:ring-emerald-50" /></div></div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-6">
+                                {students.filter(s => s.name.toLowerCase().includes(searchQuery.toLowerCase())).map(s => {
+                                    const stage = getStage(s.points);
+                                    return (
+                                        <div key={s.id} className="student-card bg-white p-6 border border-slate-100 shadow-sm flex flex-col items-center group relative overflow-hidden">
+                                            <div className="text-6xl mb-4 flower-bounce cursor-pointer" onClick={() => { playSound('click'); setActiveStudentId(s.id); setView('self-service'); }}>{stage.icon}</div>
+                                            <h3 className="font-bold text-slate-800 text-sm mb-1 text-center line-clamp-1">{s.name}</h3>
+                                            <p className="text-[9px] font-black text-emerald-500 uppercase tracking-widest mb-4">{stage.label}</p>
+                                            <div className="w-full bg-slate-100 h-1.5 rounded-full mb-5 overflow-hidden shadow-inner"><div className="h-full bg-emerald-500 transition-all duration-1000" style={{ width: `${Math.min((s.points/350)*100, 100)}%` }}></div></div>
+                                            <button onClick={() => { playSound('click'); setActiveStudentId(s.id); setView('self-service'); }} className="w-full bg-emerald-600 text-white py-2.5 rounded-2xl text-[10px] font-bold uppercase shadow-lg shadow-emerald-100 hover:bg-emerald-700 transition-all">Gieo hạt</button>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {view === 'self-service' && (
+                        <div className="min-h-screen bg-white p-6 max-w-2xl mx-auto flex flex-col">
+                            {successMode ? (
+                                <div className="flex-1 flex flex-col items-center justify-center text-center px-4">
+                                    <div className="w-40 h-40 bg-emerald-100 rounded-full flex items-center justify-center mb-8 shadow-inner"><i data-lucide="check-circle-2" style={{width: 100, height: 100}} className="text-emerald-600 animate-bounce"></i></div>
+                                    <h2 className="text-4xl font-bold text-emerald-900 mb-3">Giỏi lắm!</h2>
+                                    <p className="text-emerald-600 font-bold text-xl italic px-4 leading-relaxed">"{students.find(x => x.id === activeStudentId)?.name} ơi, vườn hoa của con<br/>đã rạng rỡ thêm rồi đấy!"</p>
+                                    <div className="mt-8 p-4 bg-sky-50 rounded-2xl flex items-center justify-center gap-3 text-sky-600 border border-sky-100 w-full max-w-sm mx-auto font-bold text-sm uppercase tracking-tighter"><i data-lucide="clipboard-check"></i> Đã tự động copy lời nhắn Zalo</div>
+                                </div>
+                            ) : (
+                                <div className="flex-1 flex flex-col h-full overflow-hidden">
+                                    <div className="flex justify-between items-center mb-8"><button onClick={() => setView('garden')} className="p-3 bg-slate-100 text-slate-400 rounded-2xl"><i data-lucide="arrow-left"></i></button><span className="text-xs font-bold text-slate-400 uppercase tracking-widest bg-slate-100 px-4 py-1 rounded-full border border-slate-100">Cổng gieo hạt #ID {activeStudentId}</span></div>
+                                    <div className="text-center mb-6">
+                                        <div className="text-8xl mb-2 drop-shadow-xl inline-block flower-bounce">{getStage(students.find(x => x.id === activeStudentId)?.points || 0).icon}</div>
+                                        <h2 className="text-4xl font-bold text-slate-800 mb-1">{students.find(x => x.id === activeStudentId)?.name}</h2>
+                                        <div className="flex justify-center gap-2 mt-3">
+                                            <span className="bg-emerald-50 text-emerald-600 px-4 py-1 rounded-full text-xs font-bold border border-emerald-100 uppercase tracking-widest">{getStage(students.find(x => x.id === activeStudentId)?.points || 0).label}</span>
+                                            <span className="bg-orange-50 text-orange-600 px-4 py-1 rounded-full text-xs font-bold border border-orange-100">☀️ {students.find(x => x.id === activeStudentId)?.points} Điểm</span>
+                                        </div>
+                                    </div>
+                                    <div className="flex-1 overflow-y-auto space-y-6 px-1 pb-10 scrollbar-hide">
+                                        <p className="text-center text-slate-400 font-bold text-[10px] uppercase tracking-[0.3em]">1. Con gieo hạt gì?</p>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">{ITEMS.map(item => (
+                                            <button key={item.id} onClick={() => { playSound('click'); setSelectedItem(item); }} className={`flex items-center p-5 rounded-[30px] border-2 transition-all text-left shadow-sm ${selectedItem?.id === item.id ? 'item-selected' : 'bg-slate-50 border-transparent hover:bg-white'}`}><span className="text-5xl mr-5">{item.icon}</span><div><h4 className="font-bold text-slate-800 text-lg mb-1 leading-tight">{item.label}</h4><p className="text-[10px] text-slate-400 leading-tight truncate w-32">{item.desc}</p><span className={`text-[10px] font-black px-2 py-0.5 rounded-lg text-white mt-1 inline-block ${item.color.replace('text', 'bg')}`}>+{item.pts}đ</span></div></button>
+                                        ))}</div>
+                                        <p className="text-center text-slate-400 font-bold text-[10px] uppercase tracking-[0.3em]">2. Mô tả việc tốt cụ thể:</p>
+                                        <textarea 
+                                            value={deedText} 
+                                            onChange={(e) => setDeedText(e.target.value)} 
+                                            placeholder="Ví dụ: Con đã giúp bạn nhặt rác..." 
+                                            className="w-full p-6 bg-slate-50 border-2 border-slate-100 rounded-[35px] outline-none focus:border-emerald-500 focus:bg-white transition-all text-lg min-h-[140px] shadow-inner resize-none" 
+                                        />
+                                        <button disabled={!selectedItem || !deedText.trim()} onClick={handleGieoHat} className={`w-full py-6 rounded-[35px] font-bold text-2xl shadow-xl transition-all flex items-center justify-center gap-4 ${(!selectedItem || !deedText.trim()) ? 'bg-slate-200 text-slate-400' : 'bg-emerald-600 text-white shadow-emerald-200 active:scale-95'}`}><i data-lucide="send" style={{width:28, height:28}}></i> XÁC NHẬN GIEO HẠT</button>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {view === 'qr-manager' && (
+                        <div className="p-8 max-w-6xl mx-auto">
+                            <div className="flex justify-between items-center mb-10 no-print"><button onClick={() => setView('garden')} className="flex items-center gap-2 font-bold text-slate-500"><i data-lucide="arrow-left"></i> Quay lại</button><h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2"><i data-lucide="qr-code" className="text-emerald-600"></i> Mã QR Lớp 2B</h2><button onClick={() => window.print()} className="bg-emerald-600 text-white px-8 py-3 rounded-2xl font-bold flex items-center gap-2 shadow-lg"><i data-lucide="printer"></i> In Thẻ Lớp</button></div>
+                            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-8 print-grid">{students.map(st => (
+                                <div key={st.id} className="bg-white p-6 rounded-[40px] border border-slate-100 flex flex-col items-center text-center shadow-sm break-inside-avoid transition-all"><p className="font-bold text-slate-800 text-xl mb-4">{st.name}</p><div className="bg-slate-50 p-4 rounded-3xl mb-4 border border-slate-100 shadow-inner"><img src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(baseUrl ? `${baseUrl}?studentId=${st.id}` : `CHUA_CAI_URL_${st.id}`)}`} className="w-32 h-32" alt="QR" /></div><p className="text-[10px] text-slate-300 font-bold uppercase tracking-widest mb-1">Mã định danh #ID{st.id}</p><p className="text-[9px] text-emerald-500 font-bold italic">Lớp 2B Rực Rỡ</p></div>
+                            ))}</div>
+                        </div>
+                    )}
+
+                    {view === 'settings' && (
+                        <div className="p-10 max-w-xl mx-auto bg-white rounded-[45px] shadow-sm border border-slate-100 mt-12">
+                            <h2 className="text-3xl font-bold text-slate-800 mb-6 flex items-center gap-3">Cài đặt</h2>
+                            <div className="space-y-8">
+                                <div><label className="block text-sm font-bold text-slate-600 mb-3 uppercase tracking-widest">Địa chỉ web lớp (URL)</label><input type="text" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="Ví dụ: https://vuon-hoa-2b.tiiny.site" className="w-full p-5 bg-slate-50 border-2 border-slate-100 rounded-[28px] outline-none focus:border-emerald-500 transition-all shadow-inner" /><div className="mt-4 p-4 bg-amber-50 rounded-2xl text-[11px] text-amber-700 italic border border-amber-100">Quan trọng: Phải dán link web lớp vào đây thì mã QR mới hoạt động trên điện thoại được.</div></div>
+                                <button onClick={() => { localStorage.setItem('garden_v4_url', baseUrl); setView('garden'); }} className="w-full py-5 bg-emerald-600 text-white rounded-[28px] font-bold text-lg shadow-xl shadow-emerald-100">Lưu & Quay Lại</button>
+                                <button onClick={() => { if(confirm("Xóa sạch dữ liệu (Hành động này không thể hoàn tác)?")) { localStorage.removeItem('garden_local_data'); location.reload(); } }} className="w-full py-3 text-red-400 font-bold text-xs">Đặt lại toàn bộ dữ liệu</button>
+                            </div>
+                        </div>
+                    )}
+
+                    {toast && <div className="fixed bottom-10 left-1/2 -translate-x-1/2 bg-slate-900 text-white px-8 py-4 rounded-full text-sm font-bold shadow-2xl flex items-center gap-3 z-[200] animate-in slide-in-from-bottom-5"><i data-lucide="clipboard-check" className="text-emerald-400"></i> {toast}</div>}
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
